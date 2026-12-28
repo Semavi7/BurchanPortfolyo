@@ -6,16 +6,22 @@ import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { fetchGithubRepos } from "./github";
 import { Document as LCDocument } from "@langchain/core/documents";
-import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
+import { OpenAIEmbeddings } from "@langchain/openai";
 
 
 const LANCE_DB_PATH = path.join(process.cwd(), ".lancedb");
 
 export async function getVectorStore() {
-  
-  const embeddings = new GoogleGenerativeAIEmbeddings({
-    model: "gemini-embedding-001", 
-    apiKey: process.env.GOOGLE_API_KEY
+  if (!process.env.ZENMUX_API_KEY) {
+    throw new Error("ZENMUX_API_KEY ortam değişkeni tanımlı değil!");
+  }
+
+  const embeddings = new OpenAIEmbeddings({
+    model: "openai/text-embedding-3-large",
+    apiKey: process.env.ZENMUX_API_KEY,
+    configuration: {
+      baseURL: "https://zenmux.ai/api/v1",
+    },
   });
 
   const db = await lancedb.connect(LANCE_DB_PATH);
@@ -107,12 +113,12 @@ export async function getVectorStore() {
   try {
     const testEmbed = await embeddings.embedQuery("test");
     if (!testEmbed || testEmbed.length === 0 || testEmbed.some(v => isNaN(v))) {
-      throw new Error("Embedding API geçersiz vektör döndü. GOOGLE_API_KEY'i kontrol edin.");
+      throw new Error("Embedding API geçersiz vektör döndü. ZENMUX_API_KEY'i kontrol edin.");
     }
     console.log(`🔑 Embedding boyutu: ${testEmbed.length}`);
   } catch (embedErr: any) {
     console.error("❌ Embedding API hatası:", embedErr.message);
-    throw new Error(`Embedding oluşturulamadı: ${embedErr.message}. Lütfen GOOGLE_API_KEY'in geçerli olduğundan emin olun.`);
+    throw new Error(`Embedding oluşturulamadı: ${embedErr.message}. Lütfen ZENMUX_API_KEY'in geçerli olduğundan emin olun.`);
   }
 
   const vectorStore = await LanceDB.fromDocuments(cleanDocs, embeddings, {

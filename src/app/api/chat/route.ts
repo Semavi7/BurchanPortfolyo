@@ -3,11 +3,36 @@ import { PromptTemplate } from "@langchain/core/prompts";
 import { StringOutputParser } from "@langchain/core/output_parsers";
 import { RunnableSequence } from "@langchain/core/runnables";
 import { getVectorStore } from "@/lib/rag";
+import { checkRateLimit } from "@/lib/ratelimit";
+
+const MAX_MESSAGES = 50;
+const MAX_QUESTION_LENGTH = 500;
+
+function createSseErrorResponse(message: string, status = 200): Response {
+  const encoder = new TextEncoder();
+  const readableStream = new ReadableStream({
+    start(controller) {
+      const data = JSON.stringify({ error: message });
+      controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+      controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
+      controller.close();
+    },
+  });
+
+  return new Response(readableStream, {
+    status,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+    },
+  });
+}
 
 // DeepSeek Model Yapılandırması (LangChain üzerinden)
 const chatModel = new ChatOpenAI({
   modelName: "deepseek-v4-flash",
   temperature: 0.7,
+  maxTokens: 600,
   streaming: true,
   configuration: {
     baseURL: 'https://api.deepseek.com',
@@ -17,10 +42,48 @@ const chatModel = new ChatOpenAI({
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const messages = body.messages || [];
-    // Son kullanıcı mesajını al
-    const currentQuestion = messages[messages.length - 1]?.content || "";
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return createSseErrorResponse("Geçersiz istek formatı.", 400);
+    }
+
+    if (!body || typeof body !== "object" || !Array.isArray((body as { messages?: unknown }).messages)) {
+      return createSseErrorResponse("Geçersiz mesaj formatı.", 400);
+    }
+
+    const messages = (body as { messages: Array<{ content?: unknown }> }).messages;
+    if (messages.length > MAX_MESSAGES) {
+      return createSseErrorResponse(
+        `Sohbet geçmişi çok uzun (en fazla ${MAX_MESSAGES} mesaj). Lütfen yeni bir sohbet başlatın.`,
+        400
+      );
+    }
+
+    // Son kullanıcı mesajını al ve doğrula
+    const lastContent = messages[messages.length - 1]?.content;
+    const currentQuestion = typeof lastContent === "string" ? lastContent.trim() : "";
+
+    if (!currentQuestion) {
+      return createSseErrorResponse("Lütfen boş olmayan bir soru yazın.", 400);
+    }
+
+    if (currentQuestion.length > MAX_QUESTION_LENGTH) {
+      return createSseErrorResponse(
+        `Sorunuz çok uzun. Lütfen en fazla ${MAX_QUESTION_LENGTH} karakter olacak şekilde kısaltın.`,
+        400
+      );
+    }
+
+    // Rate limit kontrolü (vektör DB ve model çağrılarından önce)
+    const { allowed } = await checkRateLimit(req);
+    if (!allowed) {
+      return createSseErrorResponse(
+        "Çok fazla soru sordunuz, lütfen biraz sonra tekrar deneyin.",
+        429
+      );
+    }
 
     // 1. Vektör Mağazasını Getir
     const vectorStore = await getVectorStore();
@@ -103,21 +166,6 @@ export async function POST(req: Request) {
 
   } catch (error: any) {
     console.error("RAG Hatası:", error);
-    const encoder = new TextEncoder();
-    const readableStream = new ReadableStream({
-      start(controller) {
-        const data = JSON.stringify({ error: "Üzgünüm, bir hata oluştu. Lütfen daha sonra tekrar dene." });
-        controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-        controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
-        controller.close();
-      },
-    });
-
-    return new Response(readableStream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-      },
-    });
+    return createSseErrorResponse("Üzgünüm, bir hata oluştu. Lütfen daha sonra tekrar dene.");
   }
 }
