@@ -32,7 +32,8 @@ function createSseErrorResponse(message: string, status = 200): Response {
 const chatModel = new ChatOpenAI({
   modelName: "deepseek-v4-flash",
   temperature: 0.7,
-  maxTokens: 600,
+  maxTokens: 800,
+  modelKwargs: { thinking: { type: "disabled" } },
   streaming: true,
   configuration: {
     baseURL: 'https://api.deepseek.com',
